@@ -41,6 +41,22 @@ const MEADOW_MAX = 40;
 const FLOWER_COLORS = ['#ff8a73', '#ffd166', '#f7a8d0', '#8ecbf2', '#b9a4f0'];
 const INK = '#3a2f3c';
 
+const JOURNAL_MAX = 5000;
+const MOODS = [
+  { value: 'great', emoji: '😄', label: 'Molto bene' },
+  { value: 'good', emoji: '🙂', label: 'Bene' },
+  { value: 'ok', emoji: '😐', label: 'Così così' },
+  { value: 'low', emoji: '😔', label: 'Giù' },
+  { value: 'hard', emoji: '😣', label: 'Difficile' },
+];
+const JOURNAL_PROMPTS = [
+  'Com\'è andata oggi?',
+  'Una cosa bella di oggi, anche piccola?',
+  'C\'è qualcosa che vuoi lasciare andare?',
+  'Cosa ti servirebbe adesso?',
+  'Cosa vorresti ricordare di oggi?',
+];
+
 const TIME_SLOTS = [
   { label: 'Mattina', from: 6, to: 12 },
   { label: 'Pomeriggio', from: 12, to: 18 },
@@ -67,7 +83,22 @@ function normalize(data) {
         note: str(e.note),
       })),
     strategies: strategies.filter((s) => typeof s === 'string' && s.trim()).map((s) => s.trim()),
+    journal: normalizeJournal(data && data.journal),
   };
+}
+
+// Journal pages are keyed by local day (YYYY-MM-DD): one page per day.
+function normalizeJournal(raw) {
+  const pages = {};
+  if (!raw || typeof raw !== 'object') return pages;
+  for (const [key, page] of Object.entries(raw)) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(key) || !page) continue;
+    const text = typeof page.text === 'string' ? page.text.slice(0, JOURNAL_MAX) : '';
+    const mood = MOODS.some((m) => m.value === page.mood) ? page.mood : null;
+    if (!text.trim() && !mood) continue;
+    pages[key] = { text, mood, updatedAt: typeof page.updatedAt === 'number' ? page.updatedAt : 0 };
+  }
+  return pages;
 }
 
 function str(v) {
@@ -141,6 +172,11 @@ function dayLabel(ts) {
   if (day === today) return 'Oggi';
   if (day === daysAgoStart(1)) return 'Ieri';
   return new Date(ts).toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long' });
+}
+
+function keyToTs(key) {
+  const [year, month, day] = key.split('-').map(Number);
+  return new Date(year, month - 1, day).getTime();
 }
 
 function timeLabel(ts) {
@@ -332,7 +368,7 @@ function chipGroup(options, value, onChange, extraClass) {
   const group = h('div', { class: extraClass || 'chips' });
   options.forEach((opt) => {
     const btn = h('button', {
-      class: 'chip', type: 'button', 'aria-pressed': String(opt.value === value),
+      class: 'chip', type: 'button', 'aria-pressed': String(opt.value === value), 'aria-label': opt.aria,
       onclick: () => {
         const next = btn.getAttribute('aria-pressed') === 'true' && !opt.required ? null : opt.value;
         group.querySelectorAll('.chip').forEach((c) => c.setAttribute('aria-pressed', 'false'));
@@ -400,6 +436,8 @@ function viewHome() {
       h('span', { class: 'emo', 'aria-hidden': 'true' }, '🫧'), 'Sento l\'impulso'),
     h('button', { class: 'btn', type: 'button', onclick: () => openLog() },
       h('span', { class: 'emo', 'aria-hidden': 'true' }, '✏️'), 'Registra un episodio'),
+    h('button', { class: 'btn', type: 'button', onclick: () => { tab = 'journal'; render(); window.scrollTo(0, 0); } },
+      h('span', { class: 'emo', 'aria-hidden': 'true' }, '📔'), 'Scrivi nel diario'),
     h('section', { class: 'card' },
       h('div', { class: 'meadow-head' },
         h('h2', {}, 'Il tuo prato'),
@@ -416,7 +454,7 @@ function viewDiary() {
   if (!state.entries.length) {
     return [h('section', { class: 'card center' },
       mascot('calm', 96),
-      h('h2', {}, 'Il diario è vuoto'),
+      h('h2', {}, 'Ancora nessun episodio'),
       h('p', { class: 'muted' }, 'Quando registri un impulso o un episodio, lo trovi qui.'))];
   }
   const groups = new Map();
@@ -449,6 +487,105 @@ function viewDiary() {
     })));
   });
   return out;
+}
+
+/* ---------- journal ---------- */
+
+// Editors with unsaved typing register here so nothing is lost on tab change or app switch.
+const flushers = new Set();
+
+function journalEditor(key) {
+  const page = state.journal[key] || { text: '', mood: null };
+  let mood = page.mood;
+  let timer = null;
+  let discarded = false;
+  const status = h('span', { class: 'muted small', 'aria-live': 'polite' }, '');
+  const area = h('textarea', {
+    class: 'journal-text', maxlength: String(JOURNAL_MAX), 'aria-label': 'I tuoi pensieri',
+    placeholder: JOURNAL_PROMPTS[Math.floor(keyToTs(key) / 864e5) % JOURNAL_PROMPTS.length],
+  });
+  area.value = page.text;
+
+  function commit() {
+    clearTimeout(timer);
+    timer = null;
+    if (discarded) return;
+    const text = area.value;
+    const before = state.journal[key];
+    if (!text.trim() && !mood) {
+      if (!before) { status.textContent = ''; return; }
+      delete state.journal[key];
+    } else {
+      if (before && before.text === text && before.mood === mood) return;
+      state.journal[key] = { text, mood, updatedAt: Date.now() };
+    }
+    if (save()) status.textContent = 'Salvato ✓';
+  }
+
+  area.addEventListener('input', () => {
+    status.textContent = 'Sto salvando…';
+    clearTimeout(timer);
+    timer = setTimeout(commit, 500);
+  });
+  area.addEventListener('blur', commit);
+  flushers.add(commit);
+
+  const el = h('div', { class: 'stack' },
+    h('div', { class: 'field' },
+      h('span', { class: 'label' }, 'Come ti senti?'),
+      chipGroup(MOODS.map((m) => ({ value: m.value, label: m.emoji, aria: m.label })), mood,
+        (v) => { mood = v; commit(); }, 'chips moods')),
+    area,
+    status);
+  return { el, commit, discard: () => { discarded = true; clearTimeout(timer); flushers.delete(commit); } };
+}
+
+function openJournalDay(key) {
+  const editor = journalEditor(key);
+  const title = dayLabel(keyToTs(key));
+  openSheet(
+    sheetFrame(title.charAt(0).toUpperCase() + title.slice(1),
+      editor.el,
+      h('button', {
+        class: 'btn danger', type: 'button',
+        onclick: () => {
+          if (!confirm('Eliminare questa pagina del diario?')) return;
+          editor.discard();
+          delete state.journal[key];
+          save();
+          closeSheet();
+        },
+      }, 'Elimina questa pagina')),
+    () => {
+      editor.commit();
+      flushers.delete(editor.commit);
+      setTimeout(render, 0);
+    });
+}
+
+function viewJournal() {
+  const today = dayKey(Date.now());
+  const editor = journalEditor(today);
+  const past = Object.keys(state.journal).filter((key) => key !== today).sort().reverse();
+  const todayLabel = new Date().toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long' });
+
+  return [
+    h('section', { class: 'card' },
+      h('div', { class: 'meadow-head' }, h('h2', {}, 'Oggi'), h('span', { class: 'muted small' }, todayLabel)),
+      editor.el),
+    h('p', { class: 'muted small center' }, '🔒 Quello che scrivi resta solo su questo telefono.'),
+    past.length > 0 && h('div', { class: 'day-label' }, 'Giorni passati'),
+    past.length > 0 && h('section', { class: 'card' }, past.map((key) => {
+      const page = state.journal[key];
+      const mood = MOODS.find((m) => m.value === page.mood);
+      return h('button', { class: 'page-row', type: 'button', onclick: () => openJournalDay(key) },
+        h('span', { class: 'mood', 'aria-hidden': 'true' }, mood ? mood.emoji : '📝'),
+        h('span', { class: 'body' },
+          h('strong', {}, dayLabel(keyToTs(key))),
+          h('span', { class: 'muted small preview' }, page.text.trim() || (mood ? mood.label : ''))),
+        h('span', { class: 'muted', 'aria-hidden': 'true' }, '›'));
+    })),
+  ];
 }
 
 function countBy(entries, getKey) {
@@ -606,7 +743,7 @@ function openData() {
       h('button', {
         class: 'btn danger', type: 'button',
         onclick: () => {
-          if (!confirm('Cancellare tutte le registrazioni e le strategie? Non si può annullare.')) return;
+          if (!confirm('Cancellare tutte le registrazioni, il diario e le strategie? Non si può annullare.')) return;
           localStorage.removeItem(STORE_KEY);
           state = normalize({});
           closeSheet();
@@ -620,12 +757,15 @@ function openData() {
 
 const VIEWS = {
   home: { title: 'Pygga', render: viewHome },
-  diary: { title: 'Diario', render: viewDiary },
+  journal: { title: 'Diario', render: viewJournal },
+  episodes: { title: 'Episodi', render: viewDiary },
   insights: { title: 'Scopri', render: viewInsights },
   strategies: { title: 'Strategie', render: viewStrategies },
 };
 
 function render() {
+  flushers.forEach((flush) => flush());
+  flushers.clear();
   const view = VIEWS[tab];
   $('#title').textContent = view.title;
   $('#view').replaceChildren(...view.render().filter(Boolean));
@@ -643,7 +783,11 @@ document.querySelectorAll('.tabbar button').forEach((btn) => {
   });
 });
 $('#data-btn').addEventListener('click', openData);
-document.addEventListener('visibilitychange', () => { if (!document.hidden && $('#sheet').hidden) render(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) flushers.forEach((flush) => flush());
+  else if ($('#sheet').hidden) render();
+});
+window.addEventListener('pagehide', () => flushers.forEach((flush) => flush()));
 
 render();
 
