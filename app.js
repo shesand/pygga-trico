@@ -43,15 +43,16 @@ const INK = '#3a2f3c';
 
 const JOURNAL_MAX = 5000;
 const MOODS = [
-  { value: 'great', emoji: '😄', label: 'Molto bene' },
-  { value: 'good', emoji: '🙂', label: 'Bene' },
-  { value: 'ok', emoji: '😐', label: 'Così così' },
-  { value: 'low', emoji: '😔', label: 'Giù' },
-  { value: 'hard', emoji: '😣', label: 'Difficile' },
+  { value: 'great', label: 'Molto bene' },
+  { value: 'good', label: 'Bene' },
+  { value: 'ok', label: 'Così così' },
+  { value: 'low', label: 'Giù' },
+  { value: 'hard', label: 'Difficile' },
 ];
+const GOOD_MAX = 200;
 const JOURNAL_PROMPTS = [
   'Com\'è andata oggi?',
-  'Una cosa bella di oggi, anche piccola?',
+  'Cosa ti passa per la testa?',
   'C\'è qualcosa che vuoi lasciare andare?',
   'Cosa ti servirebbe adesso?',
   'Cosa vorresti ricordare di oggi?',
@@ -95,8 +96,9 @@ function normalizeJournal(raw) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(key) || !page) continue;
     const text = typeof page.text === 'string' ? page.text.slice(0, JOURNAL_MAX) : '';
     const mood = MOODS.some((m) => m.value === page.mood) ? page.mood : null;
-    if (!text.trim() && !mood) continue;
-    pages[key] = { text, mood, updatedAt: typeof page.updatedAt === 'number' ? page.updatedAt : 0 };
+    const good = typeof page.good === 'string' ? page.good.slice(0, GOOD_MAX) : '';
+    if (!text.trim() && !good.trim() && !mood) continue;
+    pages[key] = { text, good, mood, updatedAt: typeof page.updatedAt === 'number' ? page.updatedAt : 0 };
   }
   return pages;
 }
@@ -215,6 +217,24 @@ function mascot(mood, size) {
     <ellipse cx="60" cy="64" rx="42" ry="43" fill="var(--pygga)"/>
     <g fill="var(--cheek)" opacity=".85"><circle cx="35" cy="69" r="6"/><circle cx="85" cy="69" r="6"/></g>
     ${MASCOT_EYES[mood]}${MASCOT_MOUTH[mood]}</svg>`, 'who');
+}
+
+const FACE_STROKE = `fill="none" stroke="${INK}" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"`;
+const MOOD_FACE = {
+  great: MASCOT_EYES.cheer + MASCOT_MOUTH.cheer,
+  good: MASCOT_EYES.happy + MASCOT_MOUTH.happy,
+  ok: `${MASCOT_EYES.happy}<path d="M53 70h14" ${FACE_STROKE}/>`,
+  low: `${MASCOT_EYES.happy}<path d="M39 49l11-4M81 49l-11-4M54 73q6-5 12 0" ${FACE_STROKE}/>`,
+  hard: `<path d="M41 53l9 5-9 5M79 53l-9 5 9 5M50 72q3.3-4 6.6 0t6.6 0 6.6 0" ${FACE_STROKE}/>`,
+};
+
+// Pygga's face showing one of the journal moods.
+function moodFace(mood, size) {
+  return drawing(`<svg viewBox="14 12 92 98" width="${size}" height="${size}">
+    <g fill="var(--pygga-deep)"><circle cx="31" cy="27" r="11"/><circle cx="89" cy="27" r="11"/></g>
+    <ellipse cx="60" cy="64" rx="42" ry="43" fill="var(--pygga)"/>
+    <g fill="var(--cheek)" opacity=".85"><circle cx="35" cy="69" r="6"/><circle cx="85" cy="69" r="6"/></g>
+    ${MOOD_FACE[mood]}</svg>`, 'face');
 }
 
 function flower(index, size) {
@@ -495,7 +515,7 @@ function viewDiary() {
 const flushers = new Set();
 
 function journalEditor(key) {
-  const page = state.journal[key] || { text: '', mood: null };
+  const page = state.journal[key] || { text: '', good: '', mood: null };
   let mood = page.mood;
   let timer = null;
   let discarded = false;
@@ -505,37 +525,46 @@ function journalEditor(key) {
     placeholder: JOURNAL_PROMPTS[Math.floor(keyToTs(key) / 864e5) % JOURNAL_PROMPTS.length],
   });
   area.value = page.text;
+  const goodId = `good-${key}`;
+  const good = h('input', { type: 'text', id: goodId, maxlength: String(GOOD_MAX), placeholder: 'Anche piccola, se ti viene in mente' });
+  good.value = page.good || '';
 
   function commit() {
     clearTimeout(timer);
     timer = null;
     if (discarded) return;
     const text = area.value;
+    const goodText = good.value;
     const before = state.journal[key];
-    if (!text.trim() && !mood) {
+    if (!text.trim() && !goodText.trim() && !mood) {
       if (!before) { status.textContent = ''; return; }
       delete state.journal[key];
     } else {
-      if (before && before.text === text && before.mood === mood) return;
-      state.journal[key] = { text, mood, updatedAt: Date.now() };
+      if (before && before.text === text && before.good === goodText && before.mood === mood) return;
+      state.journal[key] = { text, good: goodText, mood, updatedAt: Date.now() };
     }
     if (save()) status.textContent = 'Salvato ✓';
   }
 
-  area.addEventListener('input', () => {
-    status.textContent = 'Sto salvando…';
-    clearTimeout(timer);
-    timer = setTimeout(commit, 500);
+  [area, good].forEach((field) => {
+    field.addEventListener('input', () => {
+      status.textContent = 'Sto salvando…';
+      clearTimeout(timer);
+      timer = setTimeout(commit, 500);
+    });
+    field.addEventListener('blur', commit);
   });
-  area.addEventListener('blur', commit);
   flushers.add(commit);
 
   const el = h('div', { class: 'stack' },
     h('div', { class: 'field' },
       h('span', { class: 'label' }, 'Come ti senti?'),
-      chipGroup(MOODS.map((m) => ({ value: m.value, label: m.emoji, aria: m.label })), mood,
+      chipGroup(MOODS.map((m) => ({ value: m.value, label: moodFace(m.value, 48), aria: m.label })), mood,
         (v) => { mood = v; commit(); }, 'chips moods')),
     area,
+    h('div', { class: 'field' },
+      h('label', { class: 'label', for: goodId }, '✨ Una cosa bella di oggi'),
+      good),
     status);
   return { el, commit, discard: () => { discarded = true; clearTimeout(timer); flushers.delete(commit); } };
 }
@@ -563,10 +592,81 @@ function openJournalDay(key) {
     });
 }
 
+// Month shown in the journal calendar; null means the current month.
+let calMonth = null;
+
+function journalCalendar(todayKey) {
+  const now = new Date();
+  if (!calMonth) calMonth = { year: now.getFullYear(), month: now.getMonth() };
+  const { year, month } = calMonth;
+  const pad = (n) => String(n).padStart(2, '0');
+  const monthKey = `${year}-${pad(month + 1)}`;
+  const first = new Date(year, month, 1);
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const leadingBlanks = (first.getDay() + 6) % 7; // weeks start on Monday
+  const monthName = first.toLocaleDateString('it-IT', { month: 'long' });
+  const oldestKey = Object.keys(state.journal).sort()[0] || todayKey;
+
+  function shift(delta) {
+    const target = new Date(year, month + delta, 1);
+    calMonth = { year: target.getFullYear(), month: target.getMonth() };
+    render();
+  }
+
+  const cells = ['L', 'M', 'M', 'G', 'V', 'S', 'D'].map((d) => h('span', { class: 'cal-wd', 'aria-hidden': 'true' }, d));
+  for (let i = 0; i < leadingBlanks; i += 1) cells.push(h('span', {}));
+  for (let day = 1; day <= daysInMonth; day += 1) {
+    const key = `${monthKey}-${pad(day)}`;
+    const page = state.journal[key];
+    const mood = page && MOODS.find((m) => m.value === page.mood);
+    let mark = h('span', { class: 'empty', 'aria-hidden': 'true' });
+    if (mood) mark = moodFace(mood.value, 30);
+    else if (page) mark = h('span', { class: 'dot', 'aria-hidden': 'true' });
+    cells.push(h('button', {
+      class: key === todayKey ? 'cal-day today' : 'cal-day', type: 'button', disabled: key > todayKey,
+      'aria-label': `${day} ${monthName}${mood ? `, ${mood.label}` : page ? ', pagina scritta' : ''}`,
+      onclick: () => {
+        if (key !== todayKey) { openJournalDay(key); return; }
+        window.scrollTo(0, 0);
+        $('#view textarea').focus();
+      },
+    }, h('span', { class: 'num' }, day), mark));
+  }
+
+  const pages = Object.keys(state.journal)
+    .filter((key) => key.startsWith(monthKey) && key !== todayKey)
+    .sort()
+    .reverse();
+
+  return h('section', { class: 'card' },
+    h('div', { class: 'cal-head' },
+      h('button', {
+        class: 'cal-nav', type: 'button', 'aria-label': 'Mese precedente',
+        disabled: monthKey <= oldestKey.slice(0, 7), onclick: () => shift(-1),
+      }, '‹'),
+      h('h2', {}, `${monthName} ${year}`),
+      h('button', {
+        class: 'cal-nav', type: 'button', 'aria-label': 'Mese successivo',
+        disabled: monthKey >= todayKey.slice(0, 7), onclick: () => shift(1),
+      }, '›')),
+    h('div', { class: 'cal-grid' }, cells),
+    h('p', { class: 'muted small center cal-hint' }, 'Tocca un giorno per rileggerlo o scriverci.'),
+    pages.map((key) => {
+      const page = state.journal[key];
+      const mood = MOODS.find((m) => m.value === page.mood);
+      return h('button', { class: 'page-row', type: 'button', onclick: () => openJournalDay(key) },
+        mood ? moodFace(mood.value, 40) : h('span', { class: 'mood', 'aria-hidden': 'true' }, '📝'),
+        h('span', { class: 'body' },
+          h('strong', {}, dayLabel(keyToTs(key))),
+          h('span', { class: 'muted small preview' },
+            page.text.trim() || (page.good.trim() ? `✨ ${page.good.trim()}` : (mood ? mood.label : '')))),
+        h('span', { class: 'muted', 'aria-hidden': 'true' }, '›'));
+    }));
+}
+
 function viewJournal() {
   const today = dayKey(Date.now());
   const editor = journalEditor(today);
-  const past = Object.keys(state.journal).filter((key) => key !== today).sort().reverse();
   const todayLabel = new Date().toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long' });
 
   return [
@@ -574,17 +674,7 @@ function viewJournal() {
       h('div', { class: 'meadow-head' }, h('h2', {}, 'Oggi'), h('span', { class: 'muted small' }, todayLabel)),
       editor.el),
     h('p', { class: 'muted small center' }, '🔒 Quello che scrivi resta solo su questo telefono.'),
-    past.length > 0 && h('div', { class: 'day-label' }, 'Giorni passati'),
-    past.length > 0 && h('section', { class: 'card' }, past.map((key) => {
-      const page = state.journal[key];
-      const mood = MOODS.find((m) => m.value === page.mood);
-      return h('button', { class: 'page-row', type: 'button', onclick: () => openJournalDay(key) },
-        h('span', { class: 'mood', 'aria-hidden': 'true' }, mood ? mood.emoji : '📝'),
-        h('span', { class: 'body' },
-          h('strong', {}, dayLabel(keyToTs(key))),
-          h('span', { class: 'muted small preview' }, page.text.trim() || (mood ? mood.label : ''))),
-        h('span', { class: 'muted', 'aria-hidden': 'true' }, '›'));
-    })),
+    journalCalendar(today),
   ];
 }
 
